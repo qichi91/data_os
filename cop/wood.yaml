@@ -1,0 +1,50 @@
+# トリガー条件: developブランチへのpush時のみ実行
+when:
+  - event: push
+    branch: develop
+
+steps:
+  - name: merge-files-and-push
+    image: alpine/git:latest # スクリプトにPython等が必要な場合は適切なイメージに変更してください
+    environment:
+      # WoodpeckerのSecretsに登録したアクセストークン（Gitea/GitHub等のPAT）
+      GIT_TOKEN:
+        from_secret: git_push_token
+      # 出力先のターゲットブランチ名
+      TARGET_BRANCH: release-bundle
+    commands:
+      # 1. リポジトリ内のファイル結合スクリプトを実行
+      - chmod +x ./scripts/merge_files.sh
+      - ./scripts/merge_files.sh
+
+      # 2. Gitのコミット用ユーザー情報を設定
+      - git config user.name "Woodpecker CI"
+      - git config user.email "ci@example.com"
+
+      # 3. 認証情報付きのリモートURLを設定（Gitea / GitHub共通のHTTPS形式）
+      # CI_REPO_CLONE_URL から https:// を除いたパスを組み立てる例
+      - REPO_PATH=$(echo "$CI_REPO_CLONE_URL" | sed -E 's|^https?://||')
+      - git remote set-url origin "https://oauth2:${GIT_TOKEN}@${REPO_PATH}"
+
+      # 4. ターゲットブランチの最新状態を取得して切り替え（存在しない場合は新規作成）
+      - git fetch origin ${TARGET_BRANCH} || true
+      - |
+        if git rev-parse --verify origin/${TARGET_BRANCH} >/dev/null 2>&1; then
+          # 既存ブランチがある場合はチェックアウトし、developの結合結果を取り込む
+          git checkout -B ${TARGET_BRANCH} origin/${TARGET_BRANCH}
+          # ここで結合済みファイルを配置・上書きする（スクリプトの出力先に合わせて調整）
+          ./scripts/merge_files.sh
+        else
+          # ブランチが存在しない場合は現在の状態から新規作成
+          git checkout -b ${TARGET_BRANCH}
+        fi
+
+      # 5. 変更をステージング・コミットしてpush
+      - git add .
+      - |
+        if ! git diff --cached --quiet; then
+          git commit -m "chore: update merged files from develop (${CI_COMMIT_SHA:0:7})"
+          git push origin ${TARGET_BRANCH}
+        else
+          echo "No changes to commit."
+        fi
